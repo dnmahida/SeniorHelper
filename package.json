@@ -1,0 +1,1 @@
+{"engines":{"node":">=20.19.4"},"name":"seniorhelper","private":true,"scripts":{"typecheck":"npm run typecheck --workspaces --if-present"},"version":"0.1.0","workspaces":["apps/*","backend"]}
