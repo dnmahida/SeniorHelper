@@ -1,0 +1,1 @@
+{"dependencies":{"@fastify/cors":"^10.0.1","dotenv":"^16.4.7","fastify":"^5.12.7"},"devDependencies":{"@types/node":"^22.10.2","tsx":"^4.19.2","typescript":"~5.9.2"},"name":"seniorhelper-backend","private":true,"type":"module","scripts":{"build":"tsc -p tsconfig.json","dev":"tsx watch src/index.ts","start":"node dist/index.js","typecheck":"tsc --noEmit"},"version":"0.1.0"}
