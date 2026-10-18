@@ -1,26 +1,49 @@
-# Never Locked Out
+# SeniorHelper
 
 **Your parents never get locked out again.**
 
 A DIY remote tech-help app for NRI kids whose parents live in India. When mom gets
 logged out of Netflix on the TV or dad can't get into a website, you fix it from
-your phone in minutes — no 40-minute crackly phone call.
+your phone in minutes.
 
-## The idea
+## Structure
 
-- **Parent side (iPhone, dead simple):** one big Help button. Tap it and you're on
-  a call seeing their screen (view-only on iOS — Apple doesn't allow remote
-  control). For TV logouts, they point the camera at the TV.
-- **Kid side (your phone):** a family vault with their logins, rescue flows for TV
-  activation codes and OTPs, and step-by-step wizards you watch them complete.
-- **Phase 2 (later):** human agents for the kids too busy to help themselves.
+- `apps/parent-app` — the senior side. One big Help button, huge text,
+  Gujarati/Hindi/English. Expo: iOS and Android from one codebase.
+- `apps/kid-web` — your side, as a website. Family vault, TV rescue flows, OTP
+  relay, activity log. Runs on your laptop and phone — no install, because
+  entering TV codes and passwords is browser work anyway.
+- `backend` — Node + Fastify API, runs on Azure App Service (free tier).
+- `infra` — Bicep template for the Azure resources.
+- `docs` — product and architecture notes.
 
-## Status
+## Quickstart
 
-MVP scoping — see `docs/mvp.md`. iOS constraints documented in
-`docs/iphone-constraints.md`.
+Requires Node 22 (`nvm use`).
 
-## Stack (TBD)
+```bash
+# install everything
+npm install
 
-Backend on Azure (free credit). iPhone app: Expo (React Native) or .NET MAUI —
-decision pending.
+# parent app (senior side)
+npm run start --workspace=apps/parent-app
+
+# kid console (website)
+npm run dev --workspace=apps/kid-web
+
+# backend
+npm run dev --workspace=backend
+```
+
+Open the apps with Expo Go, or `npm run ios` / `npm run android` for simulators.
+
+## Deploy the backend to Azure
+
+```bash
+az login
+az deployment group create \
+  --resource-group seniorhelper-rg \
+  --template-file infra/main.bicep
+```
+
+See `docs/architecture.md` for stack decisions and the realtime-call plan.
