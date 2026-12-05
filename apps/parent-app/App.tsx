@@ -6,13 +6,14 @@ import { SessionScreen } from "./src/screens/SessionScreen";
 import { ModePickerScreen } from "./src/screens/ModePickerScreen";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
 import { PairingScreen } from "./src/screens/PairingScreen";
+import { LoginScreen, PinGateScreen } from "./src/screens/LoginScreen";
 import { ChildHomeScreen } from "./src/screens/child/ChildHomeScreen";
 import { Lang } from "./src/strings";
 import { ThemeContext, darkTheme, lightTheme } from "./src/theme";
 import { AppMode, loadMode, saveMode } from "./src/mode";
 import { loadThemeChoice, saveThemeChoice, type ThemeChoice } from "./src/themeChoice";
-import { clearToken, loadToken, saveToken } from "./src/auth";
-import { API_BASE_URL, api, setAuthToken } from "./src/api/client";
+import { clearToken, loadDeviceId, loadToken, saveToken } from "./src/auth";
+import { API_BASE_URL, ApiError, api, setAuthToken, setUnauthorizedHandler } from "./src/api/client";
 import { initPushHandler, syncPushToken, unregisterPush } from "./src/push";
 import { FadeIn } from "./src/components/FadeIn";
 import {
@@ -52,6 +53,15 @@ export default function App() {
   const [token, setToken] = useState<string | null>(null);
   const [themeChoice, setThemeChoice] = useState<ThemeChoice>("dark");
   const systemScheme = useColorScheme();
+  // --- Login + server settings ------------------------------------------------
+  // deviceId scopes the optional app PIN to this phone. pinLocked gates
+  // the whole app on open when this device has a PIN set (in-memory only:
+  // relaunching re-checks the server). serverDisplayName is the
+  // per-role display name from GET /api/settings ("logged in as").
+  const [deviceId, setDeviceId] = useState<string | null>(null);
+  const deviceIdRef = useRef<string | null>(null);
+  const [pinLocked, setPinLocked] = useState(false);
+  const [serverDisplayName, setServerDisplayName] = useState<string | null>(null);
 
   // --- Browser-history navigation (web only; no-ops on native) --------
   // `depthRef` counts our history entries above the root entry. The root
@@ -156,17 +166,71 @@ export default function App() {
 
   useEffect(() => {
     initPushHandler();
-    Promise.all([loadMode(), loadToken(), loadThemeChoice()]).then(([m, t, tc]) => {
-      setMode(m);
-      setToken(t);
-      setAuthToken(t);
-      setThemeChoice(tc);
-      setModeLoaded(true);
+    // Session expiry (or revocation): any authenticated call coming back
+    // 401 clears the token and shows the login screen — one passkey tap
+    // (or the family code) gets back in. Never a silent logout with no
+    // path back: the login screen IS the path.
+    setUnauthorizedHandler(() => {
+      clearToken();
+      setAuthToken(null);
+      setToken(null);
+      setPinLocked(false);
+      setServerDisplayName(null);
     });
+    Promise.all([loadMode(), loadToken(), loadThemeChoice(), loadDeviceId()]).then(
+      async ([m, t, tc, d]) => {
+        setMode(m);
+        setToken(t);
+        setAuthToken(t);
+        setThemeChoice(tc);
+        setDeviceId(d);
+        deviceIdRef.current = d;
+        setModeLoaded(true);
+        // Server settings (only when linked): the server is the source of
+        // truth; AsyncStorage is the offline cache. First launch after
+        // this build uploads this device's local theme/language once
+        // (server has no record yet); afterwards the server wins.
+        if (m && t) {
+          const { pinSet } = await loadServerSettingsRef.current(m, tc, "en", d);
+          if (pinSet) setPinLocked(true);
+        }
+      },
+    );
     // Wake the free-tier backend early: it sleeps when idle and the first
     // real call after a cold start can fail. Fire-and-forget on purpose.
     api.health().catch(() => {});
+    return () => setUnauthorizedHandler(null);
   }, []);
+
+  // Load server settings for a role; returns whether this device has a
+  // PIN set. Offline (or any non-401 failure) keeps the local values and
+  // never blocks the app — the local cache is the fallback.
+  const loadServerSettings = useCallback(
+    async (m: AppMode, localTheme: ThemeChoice, localLang: Lang, d: string | null) => {
+      try {
+        const s = await api.getSettings(m, d ?? undefined);
+        setServerDisplayName(s.displayName ?? null);
+        if (!s.stored) {
+          // Migration: no server record yet — upload local values once.
+          await api.patchSettings(m, { theme: localTheme, language: localLang }).catch(() => {});
+          return { pinSet: s.pinSet ?? false };
+        }
+        setThemeChoice(s.theme);
+        saveThemeChoice(s.theme);
+        setLang(s.language);
+        return { pinSet: s.pinSet ?? false };
+      } catch (e) {
+        // 401 is handled by the unauthorized handler (token cleared).
+        if (!(e instanceof ApiError && e.status === 401)) {
+          // Offline — keep local values.
+        }
+        return { pinSet: false };
+      }
+    },
+    [],
+  );
+  const loadServerSettingsRef = useRef(loadServerSettings);
+  loadServerSettingsRef.current = loadServerSettings;
 
   // Push: once linked, make sure the backend has this device's token
   // (re-sent on every launch — the backend stores tokens in memory).
@@ -189,12 +253,36 @@ export default function App() {
   const chooseTheme = (c: ThemeChoice) => {
     setThemeChoice(c);
     saveThemeChoice(c);
+    // Server is the source of truth — save every change there too
+    // (fire-and-forget; offline changes apply locally and sync next launch).
+    if (token && mode) {
+      api.patchSettings(mode, { theme: c }).catch(() => {});
+    }
+  };
+
+  const chooseLang = (l: Lang) => {
+    setLang(l);
+    if (token && mode) {
+      api.patchSettings(mode, { language: l }).catch(() => {});
+    }
+  };
+
+  const handleDisplayNameChange = (name: string) => {
+    setServerDisplayName(name || null);
+    if (token && mode) {
+      api.patchSettings(mode, { displayName: name }).catch(() => {});
+    }
   };
 
   const handleLinked = (t: string) => {
     saveToken(t);
     setAuthToken(t);
     setToken(t);
+    // Fresh link: pull server settings (none yet — this uploads the
+    // device's local theme/language once, the migration path).
+    if (mode) {
+      void loadServerSettings(mode, themeChoice, lang, deviceIdRef.current);
+    }
     // The pairing / settings screen that led here was pushed on the
     // history stack — pop it so the browser back button agrees with the
     // app (pairing reached from a session returns to that session).
@@ -212,6 +300,8 @@ export default function App() {
     clearToken();
     setAuthToken(null);
     setToken(null);
+    setPinLocked(false);
+    setServerDisplayName(null);
   };
 
   const isDark = themeChoice === "dark" || (themeChoice === "system" && systemScheme === "dark");
@@ -235,6 +325,44 @@ export default function App() {
         ? `parent-${route}`
         : "child";
 
+  // PIN gate: this device has a PIN set — nothing else renders until it
+  // is entered. "Use family code instead" clears the token and shows the
+  // login screen (re-linking starts a fresh family link, which has no PIN).
+  if (pinLocked && token !== null && deviceId !== null) {
+    return (
+      <ThemeContext.Provider value={activeTheme}>
+        <SafeAreaView style={[styles.container, { backgroundColor: activeTheme.colors.background }]}>
+          <StatusBar style={isDark ? "light" : "dark"} />
+          <PinGateScreen
+            deviceId={deviceId}
+            onUnlocked={() => setPinLocked(false)}
+            onUseFamilyCode={handleUnlink}
+          />
+        </SafeAreaView>
+      </ThemeContext.Provider>
+    );
+  }
+
+  // Login gate: a mode is picked but this device holds no (valid) token —
+  // show the login screen (family code + passkey), never the home screens.
+  if (mode !== null && token === null) {
+    return (
+      <ThemeContext.Provider value={activeTheme}>
+        <SafeAreaView style={[styles.container, { backgroundColor: activeTheme.colors.background }]}>
+          <StatusBar style={isDark ? "light" : "dark"} />
+          <FadeIn key="login">
+            <LoginScreen
+              mode={mode}
+              lang={lang}
+              onLinked={handleLinked}
+              onBack={goBack}
+            />
+          </FadeIn>
+        </SafeAreaView>
+      </ThemeContext.Provider>
+    );
+  }
+
   return (
     <ThemeContext.Provider value={activeTheme}>
       <SafeAreaView style={[styles.container, { backgroundColor: activeTheme.colors.background }]}>
@@ -244,8 +372,12 @@ export default function App() {
           <SettingsScreen
             mode={mode}
             lang={lang}
+            onLangChange={chooseLang}
             apiBaseUrl={API_BASE_URL}
             linked={token !== null}
+            displayName={serverDisplayName}
+            onDisplayNameChange={handleDisplayNameChange}
+            deviceId={deviceId}
             onLinked={handleLinked}
             onUnlink={handleUnlink}
             onSwitchMode={chooseMode}
@@ -260,7 +392,7 @@ export default function App() {
             <HomeScreen
               lang={lang}
               linked={token !== null}
-              onLangChange={setLang}
+              onLangChange={chooseLang}
               onHelp={() => navigate("parent-session")}
               onShowPairing={() => navigate("parent-pairing")}
               onOpenSettings={() => navigate("settings")}
