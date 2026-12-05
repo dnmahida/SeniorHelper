@@ -1,0 +1,1 @@
+{"name":"seniorhelper-web","private":true,"scripts":{"start":"node server.mjs"},"type":"module"}
