@@ -27,10 +27,42 @@ on the free tier):
 4. **Kid taps a session** → detail view with Accept (`PATCH .../accepted`)
    and Resolve (`PATCH .../resolved`). The parent's screen updates on its
    next poll.
-5. **Sessions are in-memory only** — a backend restart clears them.
-   See "Secure layer" below for the auth that now guards them.
+5. **Sessions persist on disk** — a backend restart no longer clears
+   them (see "Persistent storage" below).
 6. **Screen share is still TODO** — the loop is status-only until Daily.co
    is wired (needs `DAILY_API_KEY`, currently empty). See `docs/mvp.md`.
+
+## Persistent storage (built 2026-12-05)
+
+`backend/src/store.ts` — a small typed JSON-file store, one file per
+collection in a data directory: `families.json`, `pairings.json`,
+`vault.json`, `sessions.json`, `push-tokens.json`. Collections load at
+startup into the same Maps/arrays the endpoints already used; every
+mutation writes back synchronously (atomic temp-file + rename) before
+the response is sent, so a restart never loses a just-created
+family / session / vault entry.
+
+- **Data dir:** `DATA_DIR` wins; otherwise on Azure App Service
+  (`WEBSITE_SITE_NAME` set) `/home/seniorhelper-data` — the `/home`
+  share persists across restarts AND zip redeploys, while `wwwroot` is
+  wiped on every deploy, so data must never live in `wwwroot` or the
+  repo; locally `./data` under `backend/`.
+- **Token hashing:** families persist keyed by SHA-256 hash of the
+  Bearer token (`tokenHash`, never the raw token). `requireFamily`
+  hashes the presented token and looks the family up by hash. The raw
+  token exists only in memory at claim time; the pairing-status poll
+  hands it to the parent from memory, and after a restart returns
+  `claimed` + `familyId` without it.
+- **Vault:** unchanged — AES-256-GCM blobs at rest, never plaintext.
+- **Pairings:** 15-minute TTL as before; expired ones are purged on
+  load and never resurrect. Sessions have no expiry.
+- **Extending:** a new collection needs no store changes —
+  `store.loadCollection<T>("settings", fallback)` at startup and
+  `store.saveCollection("settings", data)` after each mutation.
+- **Deploy note:** the first deploy with this build starts with empty
+  collections — no live data exists yet to migrate (the old backend
+  was in-memory-only). The data dir is created on first boot; nothing
+  to configure except keeping `VAULT_ENCRYPTION_KEY` set.
 
 ## Secure layer (built 2026-12-04)
 
@@ -43,7 +75,8 @@ phone to a kid phone, and a bearer token guards every API call after that.
    15-minute TTL, single-use). The parent screen shows the code big and
    polls `GET /api/pairings/:code` every 3s until `status === "claimed"`.
 2. Kid app: `POST /api/pairings/claim { code }` → `{ familyId, token }`.
-   The backend creates the family (in-memory) and marks the code used.
+   The backend creates the family (persisted, keyed by SHA-256 hash of
+   the token — the raw token is never stored) and marks the code used.
    Re-claiming the same code → 409; unknown/expired code → 404. The
    family's vault starts EMPTY — nothing is seeded; the kid adds real
    logins with `POST /api/vault` (see "Vault" below).
@@ -82,11 +115,12 @@ phone to a kid phone, and a bearer token guards every API call after that.
 - **Deploy must set a real `VAULT_ENCRYPTION_KEY` as an Azure app
   setting** (`openssl rand -hex 32`) before any real passwords are
   stored. Rotating the key makes previously stored passwords
-  undecryptable (in-memory store, so a restart wipes them anyway).
+  undecryptable (they now persist on disk, so a rotation would strand
+  them — same as before, except a restart no longer wipes them).
 
-**Limits (documented in `docs/mvp.md`):** in-memory families/sessions/
-vault (restart wipes all); re-pairing creates a new family; bearer token
-has no expiry/rotation; the 6-digit code is a convenience link, not a
+**Limits (documented in `docs/mvp.md`):** persistent families/sessions/
+vault/push tokens (restart-safe); re-pairing creates a new family; bearer
+token has no expiry/rotation; the 6-digit code is a convenience link, not a
 password.
 
 ## Push notifications (built 2026-12-04, needs EAS build to fire)
@@ -136,8 +170,7 @@ they are now one Expo app with a mode picked on first launch:
 - **Offline behaviour:** if the backend is unreachable, Child screens still
   render with demo data and a visible "Offline — showing demo data" note.
   They never crash or blank-screen.
-- **Kid web:** `apps/kid-web` is untouched and stays deployed until the
-  unified app replaces it.
+- **Kid web:** RETIRED 2026-12-05 — `apps/kid-web` deleted, superseded by the unified app's Child mode (Vault / Rescue / Activity in `apps/parent-app`).
 
 ## iOS realities (baked into the design)
 
@@ -158,3 +191,120 @@ Backend → Azure App Service via `infra/main.bicep` (F1 free tier, Node 22).
 Unified app → EAS Build → TestFlight / Play internal track (also exports to
 web via `npx expo export --platform web`).
 Kid web console → stays on Azure until the unified app replaces it.
+
+<!-- BEGIN LOGIN SECTION (added 2026-12-05, login agent) -->
+## Login: pairing code + passkeys + server-saved settings (built 2026-12-05)
+
+No OTP login anywhere in the design — see `docs/mvp.md` ("Login" section)
+for the decision. Login is the pairing code, formalized
+(`src/screens/LoginScreen.tsx`): a logged-out device shows "Log in with
+your family code" plus one-tap passkey login when the device has one.
+Per-person display names are stored server-side per family + role
+(`settings.displayName`) and shown on the other side's screens.
+
+### Passkey ceremony flow
+
+Server: `backend/src/passkeys.ts` (RP config, challenge store, PIN
+hashing, types) + routes in `backend/src/index.ts`. Libraries:
+`@simplewebauthn/server` 14.1.0, `@simplewebauthn/browser` 14.0.0,
+`react-native-passkeys` 0.4.2 (native, prepared-not-verified).
+
+```
+Registration (device already linked by pairing code):
+  App  POST /api/passkeys/register/options { role, displayName? }
+       <- { ...PublicKeyCredentialCreationOptionsJSON, challengeId }
+       (residentKey: preferred, userVerification: preferred,
+        attestationType: none; challenge is OUR random value, passed to
+        the library as raw bytes so options.challenge == stored challenge)
+  Device  navigator.credentials.create() [web] or Passkeys.create() [native]
+  App  POST /api/passkeys/register/verify { role, displayName?, challengeId, response }
+       -> { ok: true, credentialId }
+       Server verifies (expectedChallenge from the in-memory store,
+       expectedOrigin list, expectedRPID, requireUserVerification: false)
+       and stores ONLY { id, publicKey (base64url), counter, transports,
+       deviceType, backedUp } in passkeys.json.
+
+Login (public, discoverable / usernameless — no family id needed):
+  App  POST /api/passkeys/authenticate/options {}
+       <- { ...PublicKeyCredentialRequestOptionsJSON, challengeId }
+  Device  navigator.credentials.get() [web] or Passkeys.get() [native]
+  App  POST /api/passkeys/authenticate/verify { challengeId, response }
+       -> { familyId, token, role, displayName }
+       Server looks the credential up by response.id (unknown id -> same
+       401 as a failed signature), verifies the assertion, checks the
+       counter moved forward (replay guard; 0 is allowed), updates the
+       counter, and mints a fresh 30-day auth-session token
+       (auth-sessions.json stores only its SHA-256 hash).
+  GET  /api/passkeys (authed) — metadata only, no public keys.
+  DELETE /api/passkeys/:id (authed) — revoke one credential.
+```
+
+Challenges: in-memory Map, 5-minute TTL, single-use, never persisted.
+RP ID: `RP_ID` env, else `seniorhelper-kid-web.azurewebsites.net` on
+Azure, else `localhost`. Expected origins: `RP_ORIGINS` env, else
+`https://<rpId>` (+ localhost ports for local dev). Native association
+files live at `apps/parent-app/public/.well-known/assetlinks.json` and
+`apple-app-site-association` (copied into the web export; the static
+server in `deploy/web-server/server.mjs` serves the extensionless AASA
+file as `application/json`). Placeholders still open: the SHA-256 cert
+fingerprint in `assetlinks.json` (from `eas credentials`) and the Apple
+Team ID in the AASA file (needs the Apple Developer Program, $99/year).
+
+### Session expiry
+
+- Family tokens (pairing) and auth-session tokens (passkey login) both
+  expire 30 days after creation (`SESSION_TTL_MS` in
+  `backend/src/passkeys.ts`). Families stored before this build get
+  now + 30 days on first boot (grace migration, never a silent logout).
+- `requireFamily` accepts either token. An expired token returns 401
+  `session_expired` (expired auth-session rows are deleted when seen, so
+  they can never be replayed). The app's API client turns a 401 on a
+  session path (settings / sessions / vault / passkey list — never PIN
+  verify or the public passkey-auth endpoints) into "clear the token,
+  show the login screen", where one passkey tap re-authenticates.
+- A passkey login never logs out the other side: it mints a separate
+  auth-session token instead of rotating the family token.
+
+### Settings schema (settings.json — one row per family + role)
+
+```jsonc
+{
+  "familyId": "fam_…",
+  "role": "parent",            // "parent" | "child"
+  "theme": "dark",             // "light" | "dark" | "system"
+  "language": "en",            // "en" | "gu" | "hi"
+  "notificationsEnabled": true,
+  "alertChannels": {
+    "push": true,              // Expo push — live today (native app)
+    "whatsapp": false,         // SCHEMA ONLY — dispatcher not built yet
+    "email": false             // SCHEMA ONLY — dispatcher not built yet
+  },
+  "displayName": "Papa",       // per-role, shown on the other side
+  "updatedAt": "2026-12-05T…Z"
+}
+```
+
+Endpoints: `GET /api/settings?role=…[&deviceId=…]` returns the row plus
+`stored` (false = no record yet; the app uploads its local values once)
+and `pinSet` (per-device boolean, only when `deviceId` is given — the
+PIN hash is never in this response). `PATCH /api/settings` merges a
+partial update (every enum validated, unknown fields ignored) and
+returns the merged row. The alerts dispatcher (a later agent) consumes
+`notificationsEnabled` + `alertChannels` — WhatsApp/email toggles are
+saved now so they apply when dispatch lands.
+
+### App PIN (device-pins.json — one row per family + device)
+
+```jsonc
+{ "familyId": "fam_…", "role": "parent", "deviceId": "…",
+  "salt": "…", "pinHash": "sha256(salt + ':' + pin)",
+  "createdAt": "…", "updatedAt": "…" }
+```
+
+Endpoints (all authed): `GET /api/pin/status?deviceId=…` → `{ enabled }`,
+`POST /api/pin/set { deviceId, pin }`, `POST /api/pin/verify
+{ deviceId, pin }` (wrong → 401; 5 wrong tries per device per 15 min →
+429, in-memory throttle), `POST /api/pin/remove { deviceId, pin }`
+(requires the current PIN). The PIN is a soft gate for a casual snoop,
+not a password — the passkey + pairing code are the real recovery path.
+<!-- END LOGIN SECTION (added 2026-12-05, login agent) -->
