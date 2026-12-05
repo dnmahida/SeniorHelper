@@ -26,6 +26,31 @@ export function getFamilyToken(): string | null {
   return familyToken;
 }
 
+/**
+ * Session-expiry handler: App registers a callback that clears the stored
+ * token and shows the login screen when an authenticated call comes back
+ * 401. Only wired for the calls that prove the *session* is dead
+ * (settings / sessions / vault / passkey list) — never for PIN verify
+ * (401 there means "wrong PIN", not "logged out") or the public passkey
+ * auth endpoints (401 there means "unknown credential").
+ */
+let unauthorizedHandler: ((path: string) => void) | null = null;
+
+export function setUnauthorizedHandler(handler: ((path: string) => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+const SESSION_PATHS = ["/api/settings", "/api/sessions", "/api/vault", "/api/passkeys"];
+
+function isSessionPath(path: string): boolean {
+  // The public passkey-login endpoints are NOT session paths: a 401
+  // there means "unknown credential", and must never log a device out.
+  if (path.startsWith("/api/passkeys/authenticate")) return false;
+  return SESSION_PATHS.some(
+    (p) => path === p || path.startsWith(`${p}/`) || path.startsWith(`${p}?`),
+  );
+}
+
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -53,7 +78,11 @@ async function request<T>(method: HttpMethod, path: string, body?: unknown, retr
         body: body ? JSON.stringify(body) : undefined,
       });
       if (!res.ok) {
-        throw new ApiError(res.status, `API ${res.status}: ${await res.text()}`);
+        const err = new ApiError(res.status, `API ${res.status}: ${await res.text()}`);
+        if (res.status === 401 && isSessionPath(path)) {
+          unauthorizedHandler?.(path);
+        }
+        throw err;
       }
       return res.json() as Promise<T>;
     } catch (e) {
@@ -109,6 +138,66 @@ export type ClaimResult = {
   token: string;
 };
 
+// --- Server-saved settings (per family + role) ------------------------------
+// The server is the source of truth; AsyncStorage is only the offline
+// cache. `stored` is false when this role has never saved settings —
+// the app uploads its local theme/language once in that case, and
+// afterwards the server wins. `pinSet` is a per-device boolean (only
+// present when the deviceId query was sent); the PIN hash is never here.
+export type AlertChannels = { push: boolean; whatsapp: boolean; email: boolean };
+
+export type ServerSettings = {
+  familyId: string;
+  role: "parent" | "child";
+  theme: "light" | "dark" | "system";
+  language: "en" | "gu" | "hi";
+  notificationsEnabled: boolean;
+  alertChannels: AlertChannels;
+  // Alert contacts for this role — where email / WhatsApp alerts go.
+  // Absent when never set; "" clears them via PATCH.
+  emailAddress?: string;
+  whatsappNumber?: string;
+  displayName?: string;
+  updatedAt?: string;
+  stored: boolean;
+  pinSet?: boolean;
+};
+
+export type SettingsPatch = Partial<
+  Pick<
+    ServerSettings,
+    | "theme"
+    | "language"
+    | "notificationsEnabled"
+    | "alertChannels"
+    | "emailAddress"
+    | "whatsappNumber"
+    | "displayName"
+  >
+>;
+
+// Whether each alert provider is configured on the server (booleans
+// only — no keys, no contacts). Public endpoint.
+export type AlertsStatus = { email: boolean; whatsapp: boolean; push: boolean };
+
+// --- Passkeys ----------------------------------------------------------------
+export type PasskeyInfo = {
+  id: string;
+  role: "parent" | "child";
+  displayName?: string;
+  deviceType?: string;
+  backedUp?: boolean;
+  createdAt: string;
+  lastUsedAt?: string;
+};
+
+export type PasskeyAuthResult = {
+  familyId: string;
+  token: string;
+  role: "parent" | "child";
+  displayName?: string;
+};
+
 export type PushRole = "parent" | "child";
 
 export const api = {
@@ -144,4 +233,59 @@ export const api = {
     request<HelpSession>("POST", "/api/sessions", { parentName, issue }),
   updateSession: (id: string, status: SessionStatus) =>
     request<HelpSession>("PATCH", `/api/sessions/${encodeURIComponent(id)}`, { status }),
+  // --- Server-saved settings -------------------------------------------------
+  getSettings: (role: "parent" | "child", deviceId?: string) =>
+    request<ServerSettings>(
+      "GET",
+      `/api/settings?role=${role}${deviceId ? `&deviceId=${encodeURIComponent(deviceId)}` : ""}`,
+    ),
+  patchSettings: (role: "parent" | "child", patch: SettingsPatch) =>
+    request<ServerSettings>("PATCH", "/api/settings", { role, ...patch }),
+  // Alert provider status — which channels the server can actually send
+  // on (email needs a Resend key, WhatsApp a Meta token + number id).
+  getAlertsStatus: () => request<AlertsStatus>("GET", "/api/alerts/status"),
+  // --- Passkeys ---------------------------------------------------------------
+  listPasskeys: () => request<PasskeyInfo[]>("GET", "/api/passkeys"),
+  deletePasskey: (id: string) =>
+    request<{ ok: boolean }>("DELETE", `/api/passkeys/${encodeURIComponent(id)}`),
+  passkeyRegisterOptions: (role: "parent" | "child", displayName?: string) =>
+    request<Record<string, unknown> & { challengeId: string }>(
+      "POST",
+      "/api/passkeys/register/options",
+      { role, displayName },
+    ),
+  passkeyRegisterVerify: (
+    role: "parent" | "child",
+    displayName: string | undefined,
+    challengeId: string,
+    response: unknown,
+  ) =>
+    request<{ ok: boolean; credentialId: string }>(
+      "POST",
+      "/api/passkeys/register/verify",
+      { role, displayName, challengeId, response },
+    ),
+  passkeyAuthOptions: () =>
+    request<Record<string, unknown> & { challengeId: string }>(
+      "POST",
+      "/api/passkeys/authenticate/options",
+      {},
+    ),
+  passkeyAuthVerify: (challengeId: string, response: unknown) =>
+    request<PasskeyAuthResult>("POST", "/api/passkeys/authenticate/verify", {
+      challengeId,
+      response,
+    }),
+  // --- App PIN (per device) ---------------------------------------------------
+  getPinStatus: (deviceId: string) =>
+    request<{ enabled: boolean }>(
+      "GET",
+      `/api/pin/status?deviceId=${encodeURIComponent(deviceId)}`,
+    ),
+  setPin: (deviceId: string, pin: string) =>
+    request<{ ok: boolean }>("POST", "/api/pin/set", { deviceId, pin }),
+  verifyPin: (deviceId: string, pin: string) =>
+    request<{ ok: boolean }>("POST", "/api/pin/verify", { deviceId, pin }),
+  removePin: (deviceId: string, pin: string) =>
+    request<{ ok: boolean }>("POST", "/api/pin/remove", { deviceId, pin }),
 };
