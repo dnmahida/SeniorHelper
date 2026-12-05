@@ -1,1 +1,27 @@
-{"dependencies":{"expo":"~58.0.14","expo-status-bar":"~3.0.8","react":"19.1.0","react-native":"0.81.5"},"devDependencies":{"@types/react":"~19.1.10","typescript":"~5.9.2"},"main":"App.tsx","name":"seniorhelper-parent","private":true,"scripts":{"android":"expo run:android","ios":"expo run:ios","start":"expo start","typecheck":"tsc --noEmit"},"version":"0.1.0"}
+{
+  "dependencies": {
+    "@react-native-async-storage/async-storage": "2.2.0",
+    "expo": "~58.0.14",
+    "expo-device": "~58.0.5",
+    "expo-notifications": "~58.1.11",
+    "expo-status-bar": "~3.0.8",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "react-native": "0.81.5",
+    "react-native-web": "0.21.2"
+  },
+  "devDependencies": {
+    "@types/react": "~19.1.10",
+    "typescript": "~5.9.2"
+  },
+  "main": "index.ts",
+  "name": "seniorhelper-app",
+  "private": true,
+  "scripts": {
+    "android": "expo run:android",
+    "ios": "expo run:ios",
+    "start": "expo start",
+    "typecheck": "tsc --noEmit"
+  },
+  "version": "0.1.0"
+}
