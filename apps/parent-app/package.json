@@ -1,6 +1,7 @@
 {
   "dependencies": {
     "@react-native-async-storage/async-storage": "2.2.0",
+    "@simplewebauthn/browser": "^14.0.0",
     "expo": "~58.0.14",
     "expo-device": "~58.0.5",
     "expo-notifications": "~58.1.11",
@@ -8,6 +9,7 @@
     "react": "19.1.0",
     "react-dom": "19.1.0",
     "react-native": "0.81.5",
+    "react-native-passkeys": "^0.4.2",
     "react-native-web": "0.21.2"
   },
   "devDependencies": {
@@ -19,6 +21,7 @@
   "private": true,
   "scripts": {
     "android": "expo run:android",
+    "export:web": "expo export --platform web && node scripts/inject-pwa-links.mjs",
     "ios": "expo run:ios",
     "start": "expo start",
     "typecheck": "tsc --noEmit"
