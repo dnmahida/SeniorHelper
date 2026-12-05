@@ -31,7 +31,13 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (!existsSync(path) || statSync(path).isDirectory()) path = join(root, "index.html");
-  res.writeHead(200, { "Content-Type": TYPES[extname(path)] || "application/octet-stream" });
+  // The Apple App Site Association file has no extension but must be
+  // served as JSON, or iOS ignores it (passkeys / associated domains).
+  const contentType =
+    path.endsWith("apple-app-site-association")
+      ? "application/json; charset=utf-8"
+      : TYPES[extname(path)] || "application/octet-stream";
+  res.writeHead(200, { "Content-Type": contentType });
   createReadStream(path).pipe(res);
 });
 
