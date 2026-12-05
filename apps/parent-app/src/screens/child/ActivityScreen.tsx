@@ -23,6 +23,17 @@ function formatStartedAt(s: HelpSession): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 }
 
+// Past sessions show a short date + time ("Dec 4 · 9:41 PM"), not the
+// full locale string the live rows use.
+function formatPastDate(s: HelpSession): string {
+  const iso = s.createdAt ?? s.startedAt ?? "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const date = d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  return `${date} · ${time}`;
+}
+
 function statusLabel(status: HelpSession["status"]): string {
   switch (status) {
     case "waiting":
@@ -51,6 +62,25 @@ export function ActivityScreen() {
   const [selected, setSelected] = useState<HelpSession | null>(null);
   const [acting, setActing] = useState(false);
   const seenIdsRef = useRef<Set<string> | null>(null);
+
+  // Live = waiting (needs the kid's attention). Past = everything that
+  // has been acted on (accepted / resolved / cancelled), newest first.
+  // Both come from the same listSessions response — no API change.
+  const liveSessions = useMemo(
+    () => (sessions ?? []).filter((s) => s.status === "waiting"),
+    [sessions],
+  );
+  const pastSessions = useMemo(
+    () =>
+      (sessions ?? [])
+        .filter((s) => s.status !== "waiting")
+        .sort((a, b) => {
+          const ta = new Date(a.createdAt ?? a.startedAt ?? "").getTime();
+          const tb = new Date(b.createdAt ?? b.startedAt ?? "").getTime();
+          return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+        }),
+    [sessions],
+  );
 
   const fetchSessions = useCallback(async () => {
     const list = await api.listSessions();
@@ -121,6 +151,37 @@ export function ActivityScreen() {
       setActing(false);
     }
   };
+
+  // One row, live or past: same card, same tap-to-open detail (so
+  // Accept / Resolve keep working from either section). Live rows show
+  // the "New" flag and the full timestamp; past rows show the short
+  // date + time and never a "New" flag (only waiting sessions are new).
+  const renderSessionRow = (s: HelpSession, showNew: boolean) => (
+    <Pressable
+      key={s.id}
+      onPress={() => openSession(s)}
+      accessibilityRole="button"
+      style={({ pressed }) => pressed && styles.pressed}
+    >
+      <View style={styles.card}>
+        <View style={styles.row}>
+          <View style={styles.cardText}>
+            <Text style={styles.what}>
+              {s.parentName ? `Help session · ${s.parentName}` : "Help session"}
+              {showNew && newIds.includes(s.id) ? "  ·  New" : ""}
+            </Text>
+            {s.issue ? <Text style={styles.muted}>{s.issue}</Text> : null}
+            <Text style={styles.muted}>
+              {showNew ? formatStartedAt(s) : formatPastDate(s)}
+            </Text>
+          </View>
+          <Text style={[styles.badge, showNew && newIds.includes(s.id) && styles.badgeNew]}>
+            {statusLabel(s.status)}
+          </Text>
+        </View>
+      </View>
+    </Pressable>
+  );
 
   if (selected) {
     return (
@@ -236,29 +297,18 @@ export function ActivityScreen() {
           </Text>
         </View>
       ) : (
-        sessions.map((s) => (
-          <Pressable
-            key={s.id}
-            onPress={() => openSession(s)}
-            accessibilityRole="button"
-            style={({ pressed }) => pressed && styles.pressed}
-          >            <View style={styles.card}>
-              <View style={styles.row}>
-                <View style={styles.cardText}>
-                  <Text style={styles.what}>
-                    {s.parentName ? `Help session · ${s.parentName}` : "Help session"}
-                    {newIds.includes(s.id) ? "  ·  New" : ""}
-                  </Text>
-                  {s.issue ? <Text style={styles.muted}>{s.issue}</Text> : null}
-                  <Text style={styles.muted}>{formatStartedAt(s)}</Text>
-                </View>
-                <Text style={[styles.badge, newIds.includes(s.id) && styles.badgeNew]}>
-                  {statusLabel(s.status)}
-                </Text>
-              </View>
-            </View>
-          </Pressable>
-        ))
+        <>
+          {liveSessions.map((s) => renderSessionRow(s, true))}
+          {/* Past sessions: accepted / resolved / cancelled, newest
+              first. Empty past list shows nothing — no empty-state noise.
+              (Inline string, not strings.ts — this screen is English-only.) */}
+          {pastSessions.length > 0 && (
+            <>
+              <Text style={styles.sectionTitle}>Past sessions</Text>
+              {pastSessions.map((s) => renderSessionRow(s, false))}
+            </>
+          )}
+        </>
       )}
     </ScrollView>
     </FadeIn>
@@ -268,6 +318,12 @@ export function ActivityScreen() {
 const makeStyles = (theme: Theme) => StyleSheet.create({
   container: { flex: 1, padding: theme.spacing.md },
   title: { color: theme.colors.text, fontSize: theme.fontSize.title, fontWeight: "800" },
+  sectionTitle: {
+    color: theme.colors.text,
+    fontSize: theme.fontSize.large,
+    fontWeight: "800",
+    marginTop: theme.spacing.lg,
+  },
   muted: { color: theme.colors.textLight, fontSize: theme.fontSize.small, lineHeight: 24, marginTop: theme.spacing.sm },
   backHit: { minHeight: 48, paddingVertical: theme.spacing.sm },
   back: { color: theme.colors.primaryText, fontSize: theme.fontSize.medium, fontWeight: "700" },
