@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useTheme, type Theme } from "../theme";
 import { Lang, strings } from "../strings";
 import { ApiError, api, type HelpSession, type SessionStatus } from "../api/client";
+import { hasQueuedHelp } from "../offlineQueue";
 import { FadeIn } from "../components/FadeIn";
 
 type Props = {
@@ -34,6 +35,7 @@ export function SessionScreen({ lang, onEnd, onShowPairing }: Props) {
   const t = strings[lang];
   const [session, setSession] = useState<HelpSession | null>(null);
   const [offline, setOffline] = useState(false);
+  const [queued, setQueued] = useState(false);
   const [needsLink, setNeedsLink] = useState(false);
   const [creating, setCreating] = useState(true);
   const sessionIdRef = useRef<string | null>(null);
@@ -45,6 +47,7 @@ export function SessionScreen({ lang, onEnd, onShowPairing }: Props) {
   const create = useCallback(async () => {
     setCreating(true);
     setOffline(false);
+    setQueued(false);
     setNeedsLink(false);
     try {
       const created = await api.createSession();
@@ -55,7 +58,11 @@ export function SessionScreen({ lang, onEnd, onShowPairing }: Props) {
       if (e instanceof ApiError && e.status === 401) {
         setNeedsLink(true);
       } else {
+        // Offline: if this HELP tap was queued (HomeScreen queues when
+        // the backend can't be reached), say so — the request will send
+        // when connectivity returns. Otherwise the generic offline note.
         setOffline(true);
+        setQueued(await hasQueuedHelp());
       }
     } finally {
       setCreating(false);
@@ -108,7 +115,9 @@ export function SessionScreen({ lang, onEnd, onShowPairing }: Props) {
     status === "creating"
       ? t.connecting
       : status === "offline"
-        ? t.offlineNote
+        ? queued
+          ? t.queuedNote
+          : t.offlineNote
         : status === "needsLink"
           ? t.linkNeeded
           : status === "waiting"
