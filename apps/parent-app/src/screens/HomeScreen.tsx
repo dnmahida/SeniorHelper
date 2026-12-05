@@ -1,9 +1,16 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useTheme, type Theme } from "../theme";
 import { Lang, strings } from "../strings";
 import { FadeIn } from "../components/FadeIn";
 import { GlowBlob } from "../components/GlowBlob";
+import {
+  flushQueuedHelp,
+  hasQueuedHelp,
+  isBackendUnreachable,
+  queueHelpRequest,
+  startOfflineQueueWatcher,
+} from "../offlineQueue";
 
 type Props = {
   lang: Lang;
@@ -25,6 +32,25 @@ export function HomeScreen({ lang, linked, onHelp, onLangChange, onShowPairing, 
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const t = strings[lang];
   const [confirming, setConfirming] = useState(false);
+  // True while a HELP tap made offline is still queued, waiting for
+  // connectivity. Shown under the button so the parent knows the
+  // request is held, not lost. (Inline string, not strings.ts.)
+  const [queuedNotice, setQueuedNotice] = useState(false);
+
+  // Offline queue: start the foreground watcher once, and on every
+  // return home try to send a queued HELP (flush is a no-op when
+  // nothing is queued or still offline).
+  useEffect(() => {
+    startOfflineQueueWatcher();
+    let cancelled = false;
+    void (async () => {
+      await flushQueuedHelp();
+      if (!cancelled) setQueuedNotice(await hasQueuedHelp());
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const onHelpPress = () => {
     if (!linked) {
@@ -33,7 +59,18 @@ export function HomeScreen({ lang, linked, onHelp, onLangChange, onShowPairing, 
     }
     if (confirming) {
       setConfirming(false);
-      onHelp();
+      void (async () => {
+        // Offline tap? Probe first: if the backend can't be reached,
+        // queue the request so it sends when connectivity returns,
+        // then still open the session screen (it shows its offline
+        // note meanwhile). An HTTP error means the backend IS
+        // reachable — never queue that.
+        if (await isBackendUnreachable()) {
+          await queueHelpRequest();
+          setQueuedNotice(true);
+        }
+        onHelp();
+      })();
     } else {
       setConfirming(true);
       // Reset the confirm state if they don't tap again quickly.
@@ -107,6 +144,11 @@ export function HomeScreen({ lang, linked, onHelp, onLangChange, onShowPairing, 
           <Text style={styles.subtitle}>
             {confirming ? "Tap again to confirm" : t.helpSubtitle}
           </Text>
+          {queuedNotice && (
+            <Text style={styles.queuedNote}>
+              Your help request will send when you&apos;re back online.
+            </Text>
+          )}
         </View>
 
         <Pressable
@@ -242,6 +284,14 @@ const makeStyles = (theme: Theme) => StyleSheet.create({
     fontSize: theme.fontSize.medium,
     lineHeight: 26,
     marginTop: theme.spacing.lg,
+    textAlign: "center",
+  },
+  // Queued-HELP note: same muted treatment as the subtitle, one line.
+  queuedNote: {
+    color: theme.colors.textLight,
+    fontSize: theme.fontSize.medium,
+    lineHeight: 26,
+    marginTop: theme.spacing.sm,
     textAlign: "center",
   },
   // Settings is a real row button now, not an underlined text link.
