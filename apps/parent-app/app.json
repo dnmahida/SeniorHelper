@@ -1,1 +1,1 @@
-{"expo":{"android":{"package":"com.seniorhelper.parent"},"ios":{"bundleIdentifier":"com.seniorhelper.parent"},"name":"SeniorHelper","newArchEnabled":true,"orientation":"portrait","slug":"seniorhelper-parent","version":"0.1.0"}}
+{"expo":{"android":{"package":"com.seniorhelper.app"},"ios":{"bundleIdentifier":"com.seniorhelper.app"},"name":"SeniorHelper","newArchEnabled":true,"orientation":"portrait","plugins":[["expo-notifications",{"color":"#475569","icon":"./assets/notification-icon.png"}]],"slug":"seniorhelper","version":"0.1.0"}}
