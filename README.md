@@ -8,11 +8,11 @@ your phone in minutes.
 
 ## Structure
 
-- `apps/parent-app` — the senior side. One big Help button, huge text,
-  Gujarati/Hindi/English. Expo: iOS and Android from one codebase.
-- `apps/kid-web` — your side, as a website. Family vault, TV rescue flows, OTP
-  relay, activity log. Runs on your laptop and phone — no install, because
-  entering TV codes and passwords is browser work anyway.
+- `apps/parent-app` — one app, two modes. Parent mode: one big Help button, huge text,
+  Gujarati/Hindi/English. Child mode: family vault, TV rescue flows, OTP
+  relay, activity log. Expo: iOS and Android from one codebase.
+  (The old separate `apps/kid-web` console was retired 2026-12-05 — Child
+  mode replaces it.)
 - `backend` — Node + Fastify API, runs on Azure App Service (free tier).
 - `infra` — Bicep template for the Azure resources.
 - `docs` — product and architecture notes.
@@ -25,11 +25,8 @@ Requires Node 22 (`nvm use`).
 # install everything
 npm install
 
-# parent app (senior side)
+# parent app (senior + child modes)
 npm run start --workspace=apps/parent-app
-
-# kid console (website)
-npm run dev --workspace=apps/kid-web
 
 # backend
 npm run dev --workspace=backend
